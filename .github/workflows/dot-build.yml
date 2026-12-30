@@ -1,0 +1,150 @@
+# Builds Spotifast with the dot under shuffle and repeat (crmne/spotifast#1763)
+# for my own Mac and Windows PC. No release is made and no secrets are used.
+name: Dot build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  PATCH_SHA: 547e931dbf6825fc73bb386799e62fe405e21be350fef4d248241ddf21b24de8
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - name: Add the dot
+        run: |
+          cat > dot.patch <<'PATCH'
+          diff --git a/src/settings.rs b/src/settings.rs
+          --- a/src/settings.rs
+          +++ b/src/settings.rs
+          @@ -324,2 +324,4 @@ pub struct Settings {
+               pub player_bar_vis_click: bool,
+          +    /// Put a dot under shuffle and repeat while they are on.
+          +    pub mode_dots: bool,
+               /// How many frames a second the player bar's visualizer and the mini
+          @@ -528,2 +530,3 @@ impl Default for Settings {
+                       player_bar_vis_click: true,
+          +            mode_dots: false,
+                       visualizer_fps: crate::milkdrop::DEFAULT_FPS,
+          diff --git a/src/ui/player_bar.rs b/src/ui/player_bar.rs
+          --- a/src/ui/player_bar.rs
+          +++ b/src/ui/player_bar.rs
+          @@ -831,2 +831,11 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
+               let hidden = ui.opacity() == 0.0;
+          +    // A dot under a mode that is on, for when colour alone is hard to read:
+          +    // a theme's accent may sit close to its secondary text colour.
+          +    let mode_dots = app.settings.mode_dots;
+          +    let mode_dot = |ui: &egui::Ui, cell: Rect| {
+          +        if mode_dots && !hidden {
+          +            let center = pos2(cell.center().x, cell.center().y + 13.0);
+          +            ui.painter().circle_filled(center, 2.0, palette.accent);
+          +        }
+          +    };
+           
+          @@ -834,2 +843,6 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
+               let id = transport_id(ui, "shuffle");
+          +    let shuffle_cell = slot(widths[0]);
+          +    if shuffle {
+          +        mode_dot(ui, shuffle_cell);
+          +    }
+               let shuffle_button = theme::icon_button_in_cell(
+          @@ -837,3 +850,3 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
+                   id,
+          -        slot(widths[0]),
+          +        shuffle_cell,
+                   Icon::Shuffle,
+          @@ -948,2 +961,6 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
+               let id = transport_id(ui, "repeat");
+          +    let repeat_cell = slot(widths[4]);
+          +    if repeat != RepeatMode::Off {
+          +        mode_dot(ui, repeat_cell);
+          +    }
+               if theme::icon_button_in_cell(
+          @@ -951,3 +968,3 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
+                   id,
+          -        slot(widths[4]),
+          +        repeat_cell,
+                   repeat_icon,
+          diff --git a/src/ui/settings.rs b/src/ui/settings.rs
+          --- a/src/ui/settings.rs
+          +++ b/src/ui/settings.rs
+          @@ -1212,2 +1212,3 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
+               let player_bar_vis_click = gettext(locale, "Click player bar to change visualizer");
+          +    let mode_dots = gettext(locale, "Dots under shuffle and repeat");
+               // Follow system's own light and dark palettes. Omarchy's palette already
+          @@ -1327,2 +1328,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
+                   pair_row(fastframe_theme::Base::Dark),
+          +        RowText::new(
+          +            mode_dots.clone(),
+          +            gettext(
+          +                locale,
+          +                "Show a dot under each button while it is on, as well as its colour.",
+          +            ),
+          +        ),
+               ];
+          @@ -1471,2 +1479,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
+                       );
+          +            filtered_row(
+          +                ui,
+          +                &palette,
+          +                &needle,
+          +                &appearance,
+          +                &appearance_rows[13],
+          +                |ui| {
+          +                    if widgets::switch(ui, &palette, &mode_dots, &mut app.settings.mode_dots)
+          +                        .changed()
+          +                    {
+          +                        changed = true;
+          +                    }
+          +                },
+          +            );
+                       {
+          PATCH
+          python3 -c "import hashlib,os; assert hashlib.sha256(open('dot.patch','rb').read()).hexdigest()==os.environ['PATCH_SHA'], 'patch text changed'"
+          git apply --verbose dot.patch
+          rm dot.patch
+      - run: rustup target add ${{ matrix.target }}
+      - name: GLEW for MilkDrop
+        if: runner.os == 'Windows'
+        run: vcpkg install glew:x64-windows-static
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - name: Build
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then export CMAKE_GENERATOR=Ninja; fi
+          cargo build --release --locked --target ${{ matrix.target }}
+      - name: Mac app
+        if: runner.os == 'macOS'
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          mkdir -p dist app
+          bash packaging/macos/bundle.sh target/${{ matrix.target }}/release/spotifast app/Spotifast.app "$version"
+          app/Spotifast.app/Contents/MacOS/Spotifast --version
+          ditto -c -k --keepParent app/Spotifast.app dist/Spotifast-mac.zip
+      - name: Windows app
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/spotifast.exe LICENSE dist/
+          dist/spotifast.exe --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Spotifast-dot-${{ runner.os }}
+          path: dist
+          if-no-files-found: error
