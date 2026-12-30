@@ -125,10 +125,16 @@ jobs:
         if: runner.os == 'Windows'
         with:
           arch: x64
-      - name: Build
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then export CMAKE_GENERATOR=Ninja; fi
-          cargo build --release --locked --target ${{ matrix.target }}
+      # Not Git Bash: its own link.exe would be picked up instead of Microsoft's.
+      - name: Windows build
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Mac build
+        if: runner.os == 'macOS'
+        run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Mac app
         if: runner.os == 'macOS'
         run: |
